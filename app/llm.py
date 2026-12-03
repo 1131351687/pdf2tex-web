@@ -10,6 +10,7 @@ from typing import Any
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
+from app.proxy import normalize_no_proxy  # noqa: F401  导入即清理 NO_PROXY 里的 [ipv6]
 from app.contracts import LLMSettings
 
 

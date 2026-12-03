@@ -96,7 +96,12 @@ def run_pipeline(
 - 编译与修复调用 `app.repair_loop.compile_with_repair`。
 - 质量门按 `vendor/pdf2tex/SKILL.md`：`passed==True`、`timed_out==False`、
   `returncode==0`、`error_count==0`，CJK 时 `missing_glyph_count==0`。
+  排版溢出另设预算：`overfull_count` 应为 0（或用 `--max-overfull N` 显式接受）；
+  需要与交付一致页数时用 `validate_latex.py --passes 2`（单遍时目录未定，页数偏少）。
   未通过时 `needs_review=True` 并把原因写入 `review_reasons`，而不是抛异常。
+- 自写 Markdown 的“md → pdf”可绕过完整流水线，直接用
+  `vendor/pdf2tex/scripts/md2pdf.py`：它把预检、pandoc、两遍 XeLaTeX 与上述
+  质量门封成一条命令，并输出 `<pdf>.report.json`。
 - 产物路径写回 `job_dir`：`book/`（Markdown/TeX/PDF）、`book/validation/`、
   `logs/`、`run-summary.json`。
 
