@@ -112,6 +112,8 @@ Pandoc, and XeLaTeX.
    - Use `normalize_book_md.py` for heading normalization.
    - Use `merge_volumes.py` for Markdown volumes.
    - Use `merge_tex.py` for native MinerU TeX chapters.
+   - Use `merge_contiguous_blocks.py` when the PDF was split only by page
+     count and a chapter crosses a block boundary.
 6. Validate and gate.
    - Run `validate_latex.py`, inspect its JSON fields, and visually compare
      formula-dense and table-dense pages with the source.
@@ -152,14 +154,51 @@ Apply content and table fixes to the Markdown because pandoc regenerates the
 preamble. A fix such as adding a package through `finalize_mineru_tex.py` does not
 reach this output.
 
+**Preferred: one command with gates.** `md2pdf.py` runs preflight, pandoc,
+two XeLaTeX passes, and the gate checks, then writes a JSON report and exits
+non-zero if anything fails. Use it instead of hand-running the three tools:
+
 ```powershell
 python scripts/repair_latex.py '<book.md>' '<book.fixed.md>' --report repair.json
 python scripts/fix_html_tables.py '<book.md>' --patch-md '<book.compat.md>'
+python scripts/md2pdf.py '<book.compat.md>' '<book.pdf>' --work-dir build `
+    --toc --toc-depth 2 -V documentclass=ctexart -V geometry:margin=18mm
+```
+
+`md2pdf.py` does this, in order:
+
+1. **preflight** — strips a UTF-8 BOM, normalizes exotic spaces
+   (U+2000–200A, 202F, 205F, 00A0) to a plain space, and reports circled numerals,
+   Unicode math alphanumerics, and CJK inside math. CJK inside math is fatal
+   unless it sits in `\text{...}`/`\mbox{...}` (those are legal with ctex);
+   `\mathrm{kg/kg 干空气}` is exactly the failure this catches.
+2. **pandoc** — emits standalone TeX with `--resource-path` set to the Markdown
+   directory so image references resolve.
+3. **xelatex** — two passes by default, so the table of contents and page numbers
+   are resolved and the reported page count matches the delivered file.
+4. **gate** — `errors == 0`, `missing_glyph_count == 0` (for CJK; relax with
+   `--allow-glyphs`), and `overfull_hbox <= --max-overfull` (default 0).
+5. **report** — writes `<pdf>.report.json` with preflight counts, compile
+   statistics, per-gate verdicts, and the page count; prints an ASCII summary.
+
+Useful flags: `--passes N`, `--max-overfull N`, `--allow-glyphs`, `--no-fix`,
+`--keep-tex`, `--report PATH`, `-M/--metadata`, repeated `-V/--variable`.
+
+Manual fallback (no gates, only if the pipeline tools are unavailable):
+
+```powershell
 pandoc '<book.compat.md>' --pdf-engine=xelatex -H '<header.tex>' -o '<book.pdf>'
 ```
 
 ## Script map
 
+- `md2pdf.py`: **one-command Markdown → PDF with gates.** Preflight (BOM, exotic
+  spaces, CJK inside math, circled numerals, Unicode math alphanumerics) →
+  pandoc → two XeLaTeX passes → gate (`errors`, `missing_glyph_count`,
+  `overfull_hbox`) → copies the PDF to the requested path and writes
+  `<pdf>.report.json`. Exits 2 on fatal preflight, 1 on any gate failure, 0 on
+  success. Use it for notes, handbooks, and any Markdown you author yourself;
+  `pdf2tex_run.py` remains the entry point for scanned books.
 - `mineru_pipeline.py`: resumable MinerU Agent/V4 client. Uses atomic
   `state.json`, verifies the input hash and OCR language, disables inherited
   proxies, performs safe ZIP extraction, downloads through `.part` files, and
@@ -181,6 +220,11 @@ pandoc '<book.compat.md>' --pdf-engine=xelatex -H '<header.tex>' -o '<book.pdf>'
 - `merge_tex.py`: merges native MinerU TeX chapters into volume TeX files using
   a JSON config. Each output volume declares inclusive `chapter_ranges`, and the
   ranges must not overlap. See `examples/merge_tex.example.json`.
+- `merge_contiguous_blocks.py`: merges page-contiguous OCR blocks directly
+  instead of slicing by chapter headings. It preserves the first block's
+  preamble, concatenates Markdown and TeX bodies in physical-page order,
+  copies referenced images, optionally embeds validation reports, and writes a
+  JSON conversion report. See `examples/merge_contiguous.example.json`.
 - `finalize_mineru_tex.py`: conservative native-TeX repairs only, including
   `arydshln` for `\hdashline`, a Cyrillic-capable main font when needed, safe
   trimming of over-wide all-dot array rows, and delegation to `repair_latex.py`.
@@ -194,6 +238,9 @@ pandoc '<book.compat.md>' --pdf-engine=xelatex -H '<header.tex>' -o '<book.pdf>'
 - `validate_latex.py`: compiles a staged copy with XeLaTeX and writes
   `compile-report.json`. It reports `returncode`, timeout state, errors, missing
   glyphs and fonts, and preview PDF page count.
+- `validate_markdown.py`: static Markdown checks for unbalanced math delimiters,
+  replacement characters, and other severe OCR artifacts. Run it on merged
+  Markdown before the TeX or pandoc step.
 - `splice_markdown_section.py`: replaces one uniquely anchored Markdown region.
   It requires exactly one start and one end match, supports dry-run, and creates a
   timestamped backup when writing over the source.
@@ -208,6 +255,19 @@ pandoc '<book.compat.md>' --pdf-engine=xelatex -H '<header.tex>' -o '<book.pdf>'
 - The Agent endpoint accepts at most 20 pages per input. A subset PDF must retain
   its manifest so OCR pages can be mapped back to the source.
 - Resume only against the same PDF hash and language recorded in `state.json`.
+- A MinerU task can sit at `state=pending` with `start_time=null` for a long
+  time when the server-side OCR queue is backed up. That is a server backlog,
+  not a client failure: the task is already accepted and holds its place.
+  - `--poll-minutes` (default 120, on both `pdf2tex_run.py` and
+    `mineru_pipeline.py v4`) sets how long to wait it out.
+  - When a poll budget expires, re-run against the same output directory.
+    `mineru_pipeline.py` reuses the `batch_id` in `state.json`, and
+    `pdf2tex_run.py` resumes the existing attempt directory instead of creating
+    a new attempt. Never submit a duplicate task for a queued `batch_id`.
+  - A budget-exhausted chunk is not split into smaller chunks, because halving
+    it would add more tasks to the same backlog and orphan the queued ones.
+  - `start_time=null` means never scheduled; a non-null `start_time` means the
+    server has begun the page work.
 - A PDF generated after TeX errors is a preview, not an accepted deliverable.
 - For the native TeX track, keep the MinerU preamble and compile
   `full.fixed.tex` with XeLaTeX. For the pandoc track, put preamble fixes in the
@@ -225,6 +285,9 @@ pandoc '<book.compat.md>' --pdf-engine=xelatex -H '<header.tex>' -o '<book.pdf>'
 - Keep image references relative to the Markdown or TeX file that uses them.
 - `merge_tex.py` requires explicit, non-overlapping `chapter_ranges` in its JSON
   config. Do not patch hard-coded chapter ranges into the script.
+- Do not use `merge_tex.py` for a PDF that was split only by upload-size limit
+  unless every chapter starts wholly inside one block. Use
+  `merge_contiguous_blocks.py` to preserve cross-block chapter continuations.
 - A heuristic `pdftotext` recall score cannot prove OCR correctness for formulas,
   tables, or missing pages.
 
@@ -241,14 +304,22 @@ Do not call a conversion complete until all applicable checks pass:
    - `timed_out == false`;
    - `returncode == 0`;
    - `error_count == 0`.
-4. For CJK or any expected non-Latin text, additionally require
+   Pass `--passes 2` whenever the delivered PDF must have a resolved table of
+   contents; with one pass the reported page count is short by the TOC pages.
+4. Require `overfull_count == 0` (or an explicitly accepted budget via
+   `--max-overfull N`). An overfull hbox means content crosses the text block:
+   long formulas, wide tables, or unbreakable inline math. It is only a warning
+   in the log and will not fail the compile.
+5. For CJK or any expected non-Latin text, additionally require
    `missing_glyph_count == 0`. A zero compile return code alone does not detect
-   silent glyph fallback and tofu boxes.
-5. Check Markdown for unbalanced math delimiters, replacement characters, and
-   severe OCR artifacts.
-6. Spot-check formula-dense, table-dense, and page-boundary regions against
+   silent glyph fallback and tofu boxes. `--strict` makes this a hard gate.
+6. Check Markdown for unbalanced math delimiters, replacement characters, exotic
+   spaces, and CJK trapped inside math (`validate_markdown.py` now reports
+   `bom`, `exotic_spaces`, `circled_numerals`, `math_alphanumerics`,
+   `cjk_in_math`).
+7. Spot-check formula-dense, table-dense, and page-boundary regions against
    rendered source pages.
-7. For scans, record the physical-to-printed mapping, duplicate pages, and any
+8. For scans, record the physical-to-printed mapping, duplicate pages, and any
    missing-page decision in the audit report.
 
 ## Stop-for-human-review conditions

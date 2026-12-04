@@ -763,13 +763,19 @@ class _Pipeline:
         error_count = int(compile_report.get("error_count", 1))
         timed_out = bool(compile_report.get("timed_out", False))
         missing_glyph_count = int(compile_report.get("missing_glyph_count", 0))
+        overfull_count = int(compile_report.get("overfull_count", 0))
+        underfull_count = int(compile_report.get("underfull_count", 0))
+        # 旧的测试桩/外部 compile adapter 可能没返回 passes；生产 validator 一定返回。
+        passes = int(compile_report.get("passes", 2))
         cjk = _is_cjk(self.options.language)
         passed = (
             compile_report.get("passed") is True
             and not timed_out
             and returncode == 0
             and error_count == 0
+            and passes >= 2
             and (not cjk or missing_glyph_count == 0)
+            and overfull_count == 0
         )
         reasons: list[str] = []
         if compile_report.get("passed") is not True:
@@ -782,6 +788,10 @@ class _Pipeline:
             reasons.append("XeLaTeX 编译存在错误。")
         if cjk and missing_glyph_count != 0:
             reasons.append("CJK 文档存在缺失字形。")
+        if passes < 2:
+            reasons.append("XeLaTeX 编译遍数不足，目录/交叉引用未稳定。")
+        if overfull_count != 0:
+            reasons.append(f"存在 {overfull_count} 处 Overfull hbox。")
         quality = {
             "passed": passed,
             "timed_out": timed_out,
@@ -789,6 +799,9 @@ class _Pipeline:
             "error_count": error_count,
             "missing_glyph_count": missing_glyph_count,
             "missing_glyph_count_required_zero": cjk,
+            "passes": passes,
+            "overfull_count": overfull_count,
+            "underfull_count": underfull_count,
             "markdown_validation": markdown_report,
         }
         return quality, passed, reasons
