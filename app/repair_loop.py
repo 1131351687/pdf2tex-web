@@ -56,7 +56,17 @@ def compile_tex(tex: Path, work_dir: Path) -> tuple[dict[str, Any], Path]:
 
     try:
         completed = subprocess.run(
-            [sys.executable, str(script), str(tex), str(work_dir)],
+            [
+                sys.executable,
+                str(script),
+                str(tex),
+                str(work_dir),
+                "--passes",
+                "2",
+                "--strict",
+                "--max-overfull",
+                "0",
+            ],
             text=True,
             encoding="utf-8",
             errors="replace",
